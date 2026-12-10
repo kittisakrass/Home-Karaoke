@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>จองเพลงคาราโอเกะ</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{background:#0b0b14;color:#fff;font-family:-apple-system,"Noto Sans Thai",sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+header{position:sticky;top:0;background:#151528;padding:12px;z-index:5}
+.row{display:flex;gap:8px}
+input{flex:1;font-size:16px;padding:12px;border-radius:10px;border:0;background:#24243e;color:#fff}
+button{font-size:16px;padding:12px 16px;border-radius:10px;border:0;background:#ffcc00;color:#000;font-family:inherit}
+button.gray{background:#2e2e4a;color:#fff}
+button.red{background:#e91e63;color:#fff}
+.tabs{display:flex;margin-top:10px;gap:6px}
+.tabs button{flex:1;background:#24243e;color:#fff}
+.tabs button.active{background:#ffcc00;color:#000}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:10px 12px}
+.chips button{white-space:nowrap;padding:8px 14px;font-size:14px;background:#24243e;color:#fff;border-radius:20px}
+.item{display:flex;gap:10px;padding:10px 12px;border-bottom:1px solid #222238;align-items:center}
+.item img{width:100px;height:56px;object-fit:cover;border-radius:6px;flex-shrink:0}
+.item .t{flex:1;font-size:14px;line-height:1.35}
+.item .t small{color:#9a9ab0}
+.section{display:none}.section.show{display:block}
+.now{padding:14px 12px;background:#1c1c33;margin:12px;border-radius:12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:12px}
+.grid button{padding:20px 10px;font-size:18px}
+.vocal{margin:0 12px;width:calc(100% - 24px);padding:20px;font-size:20px}
+#msg{text-align:center;padding:30px;color:#9a9ab0}
+#toast{position:fixed;bottom:30px;left:50%;transform:translateX(-50%);background:#4caf50;padding:12px 22px;border-radius:30px;display:none;z-index:20;max-width:90%;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <input id="name" placeholder="ชื่อผู้ร้อง" style="flex:0.45">
+    <div style="align-self:center;font-size:14px">ห้อง <b id="room" style="color:#ffcc00"></b></div>
+  </div>
+  <form id="form" class="row" style="margin-top:8px">
+    <input id="q" type="search" placeholder="ค้นหาชื่อเพลง หรือศิลปิน">
+    <button type="submit">ค้นหา</button>
+  </form>
+  <div class="tabs">
+    <button data-tab="search" class="active">🔍 ค้นหา</button>
+    <button data-tab="queue">📋 คิว <span id="qcount"></span></button>
+    <button data-tab="control">🎛 ควบคุม</button>
+  </div>
+</header>
+
+<div id="search" class="section show">
+  <div class="chips" id="chips"></div>
+  <div id="results"><div id="msg">พิมพ์ชื่อเพลงแล้วกดค้นหาได้เลย</div></div>
+</div>
+
+<div id="queue" class="section">
+  <div class="now" id="now1"></div>
+  <div id="qlist"></div>
+</div>
+
+<div id="control" class="section">
+  <div class="now" id="now2"></div>
+  <button class="vocal" id="vocalBtn">🎙 เสียงร้อง: ปิด (คาราโอเกะ)</button>
+  <div class="grid">
+    <button class="gray" data-cmd="pause">⏯ หยุด/เล่น</button>
+    <button class="red" data-cmd="skip">⏭ ข้ามเพลง</button>
+    <button class="gray" data-cmd="restart">🔁 เล่นใหม่</button>
+    <button class="gray" id="volLabel" disabled>🔊 80</button>
+    <button class="gray" data-vol="-10">🔉 ลดเสียง</button>
+    <button class="gray" data-vol="10">🔊 เพิ่มเสียง</button>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+var ROOM = (location.search.match(/room=([A-Z0-9]+)/i) || [])[1];
+if (!ROOM) ROOM = prompt('ใส่รหัสห้องที่แสดงบนทีวี') || '';
+ROOM = ROOM.toUpperCase();
+document.getElementById('room').textContent = ROOM;
+
+var nameEl = document.getElementById('name');
+nameEl.value = localStorage.getItem('karaokeName') || '';
+nameEl.onchange = function () { localStorage.setItem('karaokeName', nameEl.value.trim()); };
+
+var state = null, results = [];
+function $(id) { return document.getElementById(id); }
+function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+function toast(msg) {
+  var t = $('toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t._h); t._h = setTimeout(function () { t.style.display = 'none'; }, 2500);
+}
+
+// แท็บ
+document.querySelectorAll('.tabs button').forEach(function (b) {
+  b.onclick = function () {
+    document.querySelectorAll('.tabs button').forEach(function (x) { x.classList.remove('active'); });
+    document.querySelectorAll('.section').forEach(function (x) { x.classList.remove('show'); });
+    b.classList.add('active'); $(b.dataset.tab).classList.add('show');
+  };
+});
+
+// คำค้นด่วน
+['เพลงฮิต', 'ลูกทุ่ง', 'เพื่อชีวิต', 'Bodyslam', 'คาราบาว', 'ต่าย อรทัย', 'Cocktail', 'เพลงอกหัก'].forEach(function (k) {
+  var b = document.createElement('button'); b.textContent = k;
+  b.onclick = function () { $('q').value = k; doSearch(k); };
+  $('chips').appendChild(b);
+});
+
+// ค้นหา
+$('form').onsubmit = function (e) { e.preventDefault(); $('q').blur(); doSearch($('q').value.trim()); };
+function doSearch(q) {
+  if (!q) return;
+  $('results').innerHTML = '<div id="msg">กำลังค้นหา...</div>';
+  fetch('/api/search?q=' + encodeURIComponent(q))
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.error) throw new Error(d.error);
+      results = d;
+      if (!d.length) { $('results').innerHTML = '<div id="msg">ไม่พบเพลง ลองคำค้นอื่นนะครับ</div>'; return; }
+      $('results').innerHTML = d.map(function (v, i) {
+        return '<div class="item"><img src="' + v.thumb + '"><div class="t">' + esc(v.title) +
+          '<br><small>' + esc(v.channel) + '</small></div><button data-i="' + i + '">จอง</button></div>';
+      }).join('');
+    })
+    .catch(function (e) { $('results').innerHTML = '<div id="msg">' + esc(e.message) + '</div>'; });
+}
+$('results').onclick = function (e) {
+  var i = e.target.dataset.i; if (i === undefined) return;
+  var v = results[i];
+  socket.emit('add', { videoId: v.videoId, title: v.title, thumb: v.thumb, by: nameEl.value.trim() });
+  toast('จองแล้ว ✓ ' + v.title.slice(0, 40));
+};
+
+// คิว
+$('qlist').onclick = function (e) {
+  var id = e.target.dataset.id; if (!id) return;
+  if (e.target.dataset.act === 'top') { socket.emit('top', id); toast('ย้ายขึ้นเป็นเพลงถัดไปแล้ว'); }
+  if (e.target.dataset.act === 'del' && confirm('ลบเพลงนี้ออกจากคิว?')) socket.emit('remove', id);
+};
+
+function render() {
+  var s = state; if (!s) return;
+  var now = s.current ? '🎵 กำลังเล่น: <b>' + esc(s.current.title) + '</b>' + (s.current.by ? '<br><small>🎤 ' + esc(s.current.by) + '</small>' : '') : 'ยังไม่มีเพลงที่กำลังเล่น';
+  $('now1').innerHTML = now; $('now2').innerHTML = now;
+  $('qcount').textContent = s.queue.length ? '(' + s.queue.length + ')' : '';
+  $('qlist').innerHTML = s.queue.length ? s.queue.map(function (q, i) {
+    return '<div class="item"><div class="t">' + (i + 1) + '. ' + esc(q.title) + (q.by ? '<br><small>🎤 ' + esc(q.by) + '</small>' : '') +
+      '</div><button class="gray" data-act="top" data-id="' + q.id + '">⬆</button><button class="red" data-act="del" data-id="' + q.id + '">✕</button></div>';
+  }).join('') : '<div id="msg">ยังไม่มีคิวเพลง</div>';
+  $('vocalBtn').textContent = s.vocal ? '🎙 เสียงร้อง: เปิด (100%)' : '🎙 เสียงร้อง: ปิด (คาราโอเกะ)';
+  $('vocalBtn').className = 'vocal' + (s.vocal ? ' red' : '');
+  $('volLabel').textContent = '🔊 ' + s.volume;
+}
+
+// ปุ่มควบคุม
+document.querySelectorAll('[data-cmd]').forEach(function (b) { b.onclick = function () { socket.emit(b.dataset.cmd); }; });
+document.querySelectorAll('[data-vol]').forEach(function (b) { b.onclick = function () { socket.emit('volume', Number(b.dataset.vol)); }; });
+$('vocalBtn').onclick = function () { socket.emit('toggleVocal'); };
+
+// Socket
+var socket = io();
+socket.on('connect', function () { socket.emit('join', { room: ROOM, role: 'remote' }); });
+socket.on('state', function (s) { state = s; render(); });
+socket.on('toast', toast);
+</script>
+</body>
+</html>

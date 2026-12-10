@@ -14,33 +14,23 @@ const API_KEY = process.env.YOUTUBE_API_KEY;
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'tv.html')));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// ---------- ห้อง (แยกตามทีวีแต่ละเครื่อง) ----------
 const rooms = {};
 function getRoom(id) {
-  // ตั้งค่า vocal เป็น true ตั้งแต่เริ่มต้น เพื่อให้เปิดเสียงร้องทุกเพลง
-  if (!rooms[id]) rooms[id] = { queue: [], current: null, vocal: true, volume: 80, paused: false };
+  if (!rooms[id]) rooms[id] = { queue: [], current: null, volume: 80, paused: false };
   return rooms[id];
 }
 function broadcast(id) {
   const r = getRoom(id);
-  io.to(id).emit('state', { queue: r.queue, current: r.current, vocal: r.vocal, volume: r.volume, paused: r.paused });
+  io.to(id).emit('state', { queue: r.queue, current: r.current, volume: r.volume, paused: r.paused });
 }
 function nextSong(id) {
   const r = getRoom(id);
   r.current = r.queue.shift() || null;
-  r.vocal = true; // เปิดเสียงร้องอัตโนมัติสำหรับเพลงใหม่
   r.paused = false;
   broadcast(id);
 }
 
-// ---------- ค้นหา YouTube (มีแคชเพื่อประหยัดโควตา) ----------
 const cache = new Map();
-const KARAOKE_RE = /คาราโอเกะ|karaoke|instrumental|minus ?one|backing ?track/i;
-
-function decode(s) {
-  return s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
-          .replace(/&lt;/g, '<').replace(/&gt;/g, '>');
-}
 
 async function ytSearch(q, max) {
   const key = q + '|' + max;
@@ -56,7 +46,7 @@ async function ytSearch(q, max) {
   const json = await res.json();
   const data = (json.items || []).map(it => ({
     videoId: it.id.videoId,
-    title: decode(it.snippet.title),
+    title: it.snippet.title.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>'),
     channel: it.snippet.channelTitle,
     thumb: it.snippet.thumbnails.medium.url
   }));
@@ -64,24 +54,17 @@ async function ytSearch(q, max) {
   return data;
 }
 
-function cleanTitle(t) {
-  return t.replace(/\[[^\]]*\]|\([^)]*\)|【[^】]*】/g, ' ')
-          .replace(new RegExp(KARAOKE_RE.source, 'gi'), ' ')
-          .replace(/\s+/g, ' ').trim();
-}
-
 app.get('/api/search', async (req, res) => {
   if (!API_KEY) return res.status(500).json({ error: 'ยังไม่ได้ตั้งค่า YOUTUBE_API_KEY' });
   const q = String(req.query.q || '').trim().slice(0, 100);
   if (!q) return res.json([]);
   try {
-    res.json(await ytSearch(q + ' คาราโอเกะ', 20));
+    res.json(await ytSearch(q, 20));
   } catch (e) {
     res.status(500).json({ error: 'ค้นหาไม่สำเร็จ: ' + e.message });
   }
 });
 
-// ---------- QR Code ----------
 app.get('/api/qr', async (req, res) => {
   const room = String(req.query.room || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   const base = process.env.PUBLIC_URL ||
@@ -91,7 +74,6 @@ app.get('/api/qr', async (req, res) => {
   res.json({ url, qr });
 });
 
-// ---------- Socket.IO ----------
 io.on('connection', socket => {
   let roomId = null;
   const room = () => (roomId ? getRoom(roomId) : null);
@@ -109,8 +91,7 @@ io.on('connection', socket => {
     if (!r || !song || !song.videoId || r.queue.length >= 100) return;
     r.queue.push({
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      karaokeId: String(song.videoId),
-      vocalId: null,
+      videoId: String(song.videoId),
       title: String(song.title || '').slice(0, 200),
       thumb: String(song.thumb || ''),
       by: String(song.by || '').slice(0, 30)
@@ -151,35 +132,11 @@ io.on('connection', socket => {
 
   socket.on('restart', () => { if (roomId) io.to(roomId + ':tv').emit('restart'); });
 
-  socket.on('toggleVocal', async () => {
-    const r = room(); if (!r || !r.current) return;
-    const cur = r.current;
-    if (!r.vocal && !cur.vocalId) {
-      try {
-        const results = await ytSearch(cleanTitle(cur.title) + ' MV', 8);
-        const found = results.find(v => !KARAOKE_RE.test(v.title) && v.videoId !== cur.karaokeId);
-        if (!found) return socket.emit('toast', 'ไม่พบเวอร์ชันที่มีเสียงร้องของเพลงนี้');
-        cur.vocalId = found.videoId;
-      } catch (e) {
-        return socket.emit('toast', 'ค้นหาเวอร์ชันเสียงร้องไม่สำเร็จ');
-      }
-    }
-    if (r.current !== cur) return; 
-    r.vocal = !r.vocal;
-    broadcast(roomId);
-  });
-
   socket.on('videoError', songId => {
     const r = room();
     if (!r || !r.current || r.current.id !== songId) return;
-    if (r.vocal) {
-      r.vocal = false; r.current.vocalId = null;
-      io.to(roomId).emit('toast', 'คลิปเสียงร้องเล่นไม่ได้ กลับไปโหมดคาราโอเกะ');
-      broadcast(roomId);
-    } else {
-      io.to(roomId).emit('toast', 'คลิปนี้เล่นบนทีวีไม่ได้ ข้ามไปเพลงถัดไป');
-      nextSong(roomId);
-    }
+    io.to(roomId).emit('toast', 'คลิปนี้เล่นไม่ได้ ข้ามไปเพลงถัดไป');
+    nextSong(roomId);
   });
 });
 

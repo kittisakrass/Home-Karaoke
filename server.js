@@ -17,7 +17,8 @@ app.use(express.static(path.join(__dirname, 'public')));
 // ---------- ห้อง (แยกตามทีวีแต่ละเครื่อง) ----------
 const rooms = {};
 function getRoom(id) {
-  if (!rooms[id]) rooms[id] = { queue: [], current: null, vocal: false, volume: 80, paused: false };
+  // ตั้งค่า vocal เป็น true ตั้งแต่เริ่มต้น เพื่อให้เปิดเสียงร้องทุกเพลง
+  if (!rooms[id]) rooms[id] = { queue: [], current: null, vocal: true, volume: 80, paused: false };
   return rooms[id];
 }
 function broadcast(id) {
@@ -27,7 +28,7 @@ function broadcast(id) {
 function nextSong(id) {
   const r = getRoom(id);
   r.current = r.queue.shift() || null;
-  r.vocal = false;
+  r.vocal = true; // เปิดเสียงร้องอัตโนมัติสำหรับเพลงใหม่
   r.paused = false;
   broadcast(id);
 }
@@ -163,7 +164,7 @@ io.on('connection', socket => {
         return socket.emit('toast', 'ค้นหาเวอร์ชันเสียงร้องไม่สำเร็จ');
       }
     }
-    if (r.current !== cur) return; // เพลงเปลี่ยนไประหว่างค้นหา
+    if (r.current !== cur) return; 
     r.vocal = !r.vocal;
     broadcast(roomId);
   });

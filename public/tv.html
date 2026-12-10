@@ -1,1 +1,165 @@
-public/remote.html
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>คาราโอเกะ - จอทีวี</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#0b0b14;color:#fff;font-family:Tahoma,"Noto Sans Thai",sans-serif;overflow:hidden}
+#wrap{display:flex;height:100%}
+#stage{flex:1;position:relative;background:#000}
+#player{position:absolute;top:0;left:0;width:100%;height:100%}
+#idle{position:absolute;top:0;left:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0b0b14;text-align:center;font-size:28px}
+#idle img{width:320px;height:320px;background:#fff;border-radius:16px;margin:24px}
+#idle .small{font-size:20px;color:#9a9ab0}
+#side{width:340px;padding:20px;background:#151528;display:flex;flex-direction:column}
+#qr{width:180px;height:180px;background:#fff;border-radius:12px;display:block;margin:0 auto}
+.code{text-align:center;font-size:20px;margin:10px 0}
+.code b{color:#ffcc00;letter-spacing:4px;font-size:26px}
+h2{font-size:20px;margin:14px 0 8px;color:#ffcc00}
+#now{font-size:18px;line-height:1.4}
+#mode{display:inline-block;margin-top:6px;padding:4px 12px;border-radius:20px;font-size:16px;background:#333}
+#mode.on{background:#e91e63}
+#queue{list-style:none;overflow:hidden;flex:1}
+#queue li{padding:8px 0;border-bottom:1px solid #2a2a44;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#queue li small{color:#9a9ab0}
+#start{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:10;font-size:24px}
+#start button{margin-top:24px;font-size:34px;padding:24px 56px;border-radius:16px;border:0;background:#ffcc00;color:#000;font-family:inherit}
+#start button:focus{outline:6px solid #fff}
+#toast{position:fixed;bottom:30px;left:50%;transform:translateX(-50%);background:#e91e63;padding:14px 28px;border-radius:30px;font-size:22px;display:none;z-index:20}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage">
+    <div id="player"></div>
+    <div id="idle">
+      <div>🎤 สแกน QR Code เพื่อจองเพลง</div>
+      <img id="qrBig" alt="QR Code">
+      <div class="small" id="url"></div>
+    </div>
+  </div>
+  <div id="side">
+    <img id="qr" alt="QR Code">
+    <div class="code">รหัสห้อง <b id="roomCode"></b></div>
+    <h2>กำลังเล่น</h2>
+    <div id="now">- ยังไม่มีเพลง -</div>
+    <div id="mode">โหมดคาราโอเกะ</div>
+    <h2>คิวถัดไป</h2>
+    <ul id="queue"></ul>
+  </div>
+</div>
+
+<div id="start">
+  <div>กด OK บนรีโมททีวีเพื่อเริ่มใช้งาน</div>
+  <button id="startBtn">▶ เริ่มคาราโอเกะ</button>
+</div>
+<div id="toast"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+var ROOM = (function () {
+  var m = location.search.match(/room=([A-Z0-9]+)/i);
+  if (m) return m[1].toUpperCase();
+  var r = localStorage.getItem('karaokeRoom');
+  if (!r) {
+    var c = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; r = '';
+    for (var i = 0; i < 4; i++) r += c.charAt(Math.floor(Math.random() * c.length));
+    localStorage.setItem('karaokeRoom', r);
+  }
+  return r;
+})();
+document.getElementById('roomCode').textContent = ROOM;
+
+function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+function toast(msg) {
+  var t = document.getElementById('toast');
+  t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t._h); t._h = setTimeout(function () { t.style.display = 'none'; }, 4000);
+}
+
+var x = new XMLHttpRequest();
+x.open('GET', '/api/qr?room=' + ROOM);
+x.onload = function () {
+  var d = JSON.parse(x.responseText);
+  document.getElementById('qr').src = d.qr;
+  document.getElementById('qrBig').src = d.qr;
+  document.getElementById('url').textContent = d.url;
+};
+x.send();
+
+var player, ready = false, started = false, lastState = null;
+var loadedId = null, loadedSongId = null;
+
+var tag = document.createElement('script');
+tag.src = 'https://www.youtube.com/iframe_api';
+document.body.appendChild(tag);
+
+function onYouTubeIframeAPIReady() {
+  player = new YT.Player('player', {
+    width: '100%', height: '100%',
+    playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, modestbranding: 1, iv_load_policy: 3 },
+    events: {
+      onReady: function () { ready = true; apply(); },
+      onStateChange: function (e) { if (e.data === 0) socket.emit('ended', loadedSongId); },
+      onError: function () { socket.emit('videoError', loadedSongId); }
+    }
+  });
+}
+
+function apply() {
+  var s = lastState;
+  if (!s || !ready || !started) return;
+  var cur = s.current;
+  var wantId = cur ? ((s.vocal && cur.vocalId) ? cur.vocalId : cur.karaokeId) : null;
+  var songChanged = (cur ? cur.id : null) !== loadedSongId;
+
+  if (songChanged || wantId !== loadedId) {
+    var start = 0;
+    if (!songChanged && loadedId) start = Math.max(0, Math.floor(player.getCurrentTime()) - 1);
+    if (wantId) player.loadVideoById({ videoId: wantId, startSeconds: start });
+    else player.stopVideo();
+    loadedId = wantId;
+    loadedSongId = cur ? cur.id : null;
+  }
+  player.setVolume(s.volume);
+  if (wantId) {
+    if (s.paused) player.pauseVideo();
+    else if (player.getPlayerState() === 2) player.playVideo();
+  }
+}
+
+function render(s) {
+  document.getElementById('idle').style.display = s.current ? 'none' : 'flex';
+  document.getElementById('now').innerHTML = s.current
+    ? esc(s.current.title) + (s.current.by ? '<br><small>🎤 ' + esc(s.current.by) + '</small>' : '')
+    : '- ยังไม่มีเพลง -';
+  var mode = document.getElementById('mode');
+  mode.textContent = s.vocal ? 'มีเสียงร้อง 100%' : 'โหมดคาราโอเกะ';
+  mode.className = s.vocal ? 'on' : '';
+  var html = '';
+  for (var i = 0; i < s.queue.length && i < 12; i++) {
+    var q = s.queue[i];
+    html += '<li>' + (i + 1) + '. ' + esc(q.title) + (q.by ? ' <small>- ' + esc(q.by) + '</small>' : '') + '</li>';
+  }
+  document.getElementById('queue').innerHTML = html || '<li><small>ยังไม่มีคิว</small></li>';
+}
+
+var socket = io();
+socket.on('connect', function () { socket.emit('join', { room: ROOM, role: 'tv' }); });
+socket.on('state', function (s) { lastState = s; render(s); apply(); });
+socket.on('restart', function () { if (player && ready) player.seekTo(0, true); });
+socket.on('toast', toast);
+
+var btn = document.getElementById('startBtn');
+btn.focus();
+btn.onclick = function () {
+  started = true;
+  document.getElementById('start').style.display = 'none';
+  apply();
+};
+</script>
+</body>
+</html>
